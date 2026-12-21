@@ -10,6 +10,15 @@
     <!-- The web app's push alerts, shown under this app's name (Android 13+ asks first). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- The provisioning screen talks to the API and, over the board's own access point, to the
+         board itself; joining that access point needs the wifi permissions. No location
+         permission: on Android 10+ the board's network is joined through a system dialog the
+         user approves, which asks for none. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -66,6 +75,25 @@
                 <data
                     android:host="@string/host_name"
                     android:scheme="https" />
+            </intent-filter>
+        </activity>
+
+        <!-- The native "add a gate or beacon" flow. The web app, inside this TWA, mints a
+             one-time provisioning ticket and opens this over its own scheme; everything the
+             web view cannot do (join the board's wifi, post settings to it) happens here. -->
+        <activity
+            android:name=".ProvisionActivity"
+            android:exported="true"
+            android:label="@string/provision_title"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.GateController.Provision">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="add-device"
+                    android:scheme="gatecontroller" />
             </intent-filter>
         </activity>
 

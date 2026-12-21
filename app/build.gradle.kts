@@ -1,5 +1,9 @@
 plugins {
     id("com.android.application")
+    // Kotlin and Compose, for the native "add a device" provisioning screen. The TWA itself is
+    // still all web; this is the one flow that cannot be, since it talks to a board over wifi.
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -39,7 +43,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("upload") ?: signingConfigs.getByName("debug")
         }
     }
@@ -48,10 +52,31 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+    }
 }
 
 dependencies {
     // Trusted Web Activity: Chrome shows the site full screen, with its login, service worker
     // and push notifications. The version Bubblewrap (Google's own TWA generator) pins.
     implementation("com.google.androidbrowserhelper:androidbrowserhelper:2.6.2")
+
+    // Jetpack Compose for the provisioning screen only. The BOM keeps the Compose artifacts on
+    // one tested set of versions; the compiler is the Kotlin plugin above, not the BOM.
+    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    implementation(composeBom)
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -1,0 +1,11 @@
+<resources>
+    <!--
+        The provisioning screen is a normal, opaque Compose activity, so it needs a plain
+        no-action-bar theme rather than the translucent splash theme the TWA launcher uses.
+        Compose draws its own Material 3 surface on top; this only has to not fight it.
+    -->
+    <style name="Theme.GateController.Provision" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@color/theme</item>
+        <item name="android:windowBackground">@color/background</item>
+    </style>
+</resources>

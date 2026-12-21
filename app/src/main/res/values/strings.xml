@@ -18,6 +18,9 @@
     </string>
 
     <string name="provider_authority" translatable="false">com.oshanrube.gatecontroller.fileprovider</string>
+
+    <!-- The native provisioning screen (ProvisionActivity). -->
+    <string name="provision_title">Add a device</string>
     <!-- Without a browser that supports Trusted Web Activities, open a Custom Tab rather than a
          WebView: the web app's push notifications and service worker need a real browser. -->
     <string name="fallback_type" translatable="false">customtabs</string>
