@@ -11,13 +11,15 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- The provisioning screen talks to the API and, over the board's own access point, to the
-         board itself; joining that access point needs the wifi permissions. No location
-         permission: on Android 10+ the board's network is joined through a system dialog the
-         user approves, which asks for none. -->
+         board itself; joining that access point needs the wifi permissions, and CHANGE_NETWORK_STATE
+         for the ConnectivityManager.requestNetwork() call that binds to it (without it that call
+         throws SecurityException). No location permission: on Android 10+ the board's network is
+         joined through a system dialog the user approves, which asks for none. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
     <application
         android:allowBackup="false"
