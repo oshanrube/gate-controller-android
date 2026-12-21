@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -40,21 +41,28 @@ enum class DeviceKind(val apSsid: String, val label: String, val needsName: Bool
     }
 }
 
+/** One access point the board can see, from its /scan endpoint. Strongest first in the list. */
+data class WifiNetwork(val ssid: String, val rssi: Int, val secure: Boolean)
+
 /** What the screen is showing. One flow, driven entirely by the view model. */
 sealed interface ProvisionUiState {
     /** Trading the ticket for the board's credential, before anything is shown to fill in. */
     data object Preparing : ProvisionUiState
 
-    /** Asking for the Wi-Fi the board should join (and a name, for a beacon). */
+    /** Picking the Wi-Fi the board should join (and naming a beacon). The networks are the
+     *  ones the board itself can see; the list is empty when the scan could not be read, and
+     *  the name can still be typed in by hand. */
     data class Form(
         val kind: DeviceKind,
+        val networks: List<WifiNetwork> = emptyList(),
+        val scanFailed: Boolean = false,
         val ssid: String = "",
         val password: String = "",
         val beaconName: String = "",
         val error: String? = null,
     ) : ProvisionUiState
 
-    /** Joining the board's access point and handing it its settings. */
+    /** Joining the board's access point, scanning, or handing it its settings. */
     data class Working(val message: String) : ProvisionUiState
 
     /** Settings delivered. The board is restarting; whether it reaches the Wi-Fi is its own story. */
@@ -69,9 +77,13 @@ sealed interface ProvisionUiState {
  *
  * The ticket arrives from the web app over a custom scheme. The flow:
  *   1. trade the ticket for an owner-scoped device token (on the phone's normal network);
- *   2. ask for the Wi-Fi the board should join;
- *   3. join the board's own access point and POST those settings, plus the device token, to
- *      the firmware's captive-portal save endpoint.
+ *   2. join the board's own access point and ask it which Wi-Fi networks it can see;
+ *   3. let the user pick one of those networks (or type a hidden one) and give the password;
+ *   4. POST those settings, plus the device token, to the firmware's captive-portal save
+ *      endpoint over the access-point network we are already on.
+ *
+ * The board's access point is joined once, up front, and held until the settings are sent, so
+ * the scan and the save both run over it without joining twice.
  *
  * The board stores the device token and presents it to the API from then on, so the account's
  * password never travels and nothing reusable is left on the phone.
@@ -87,6 +99,15 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
     private var kind: DeviceKind = DeviceKind.GATE
     private var ticket: String = ""
     private var deviceToken: String = ""
+
+    // The board's access point, held from the first join until the settings are sent so the
+    // scan and the save share one connection. Released on success, on a dead end, and when the
+    // screen goes away.
+    private var boundNetwork: Network? = null
+    private var boundCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val connectivity: ConnectivityManager
+        get() = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
 
     /** Called once with the deep link's values; repeat calls (e.g. a relaunch) are ignored. */
     fun start(rawTicket: String?, rawKind: String?) {
@@ -105,6 +126,7 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { exchangeTicket() }
     }
 
+    fun onNetworkPick(network: WifiNetwork) = updateForm { it.copy(ssid = network.ssid, error = null) }
     fun onSsidChange(value: String) = updateForm { it.copy(ssid = value, error = null) }
     fun onPasswordChange(value: String) = updateForm { it.copy(password = value, error = null) }
     fun onBeaconNameChange(value: String) = updateForm { it.copy(beaconName = value, error = null) }
@@ -114,12 +136,12 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
         if (current is ProvisionUiState.Form) _state.value = transform(current)
     }
 
-    /** Validates the form and runs the join-and-send. */
+    /** Validates the form and runs the send over the held access-point connection. */
     fun submit() {
         val form = _state.value as? ProvisionUiState.Form ?: return
 
         if (form.ssid.isBlank()) {
-            _state.value = form.copy(error = "Enter the Wi-Fi network name.")
+            _state.value = form.copy(error = "Choose a Wi-Fi network, or type its name.")
             return
         }
         if (kind.needsName && form.beaconName.isBlank()) {
@@ -128,6 +150,13 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch { joinAndSend(form) }
+    }
+
+    /** Scan again, keeping whatever the user has already typed. */
+    fun rescan() {
+        val form = _state.value as? ProvisionUiState.Form ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        viewModelScope.launch { connectAndScan(form) }
     }
 
     private suspend fun exchangeTicket() {
@@ -147,7 +176,7 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
                 return
             }
 
-            _state.value = ProvisionUiState.Form(kind = kind)
+            connectAndScan(null)
         } catch (expired: TicketRejected) {
             _state.value = ProvisionUiState.Failed(expired.message!!)
         } catch (io: IOException) {
@@ -158,27 +187,64 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /**
+     * Join the board's access point (if not already on it) and read the networks it can see.
+     * On success shows the picker; if the scan can't be read the picker is shown empty, with a
+     * note, so the network name can still be typed by hand. [keep] carries forward anything the
+     * user already entered (used by a rescan); null starts a fresh form.
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private suspend fun connectAndScan(keep: ProvisionUiState.Form?) {
+        _state.value = ProvisionUiState.Working("Connecting to the ${kind.label}…")
+        try {
+            val network = ensureBoardNetwork()
+
+            _state.value = ProvisionUiState.Working("Looking for networks…")
+            val networks = withContext(Dispatchers.IO) {
+                runCatching { getScan(network) }.getOrDefault(emptyList())
+            }
+
+            val base = keep ?: ProvisionUiState.Form(kind = kind)
+            _state.value = base.copy(
+                networks = networks,
+                scanFailed = networks.isEmpty(),
+                error = null,
+            )
+        } catch (timeout: TimeoutCancellationException) {
+            onConnectFailed(keep)
+        } catch (io: IOException) {
+            onConnectFailed(keep)
+        }
+    }
+
+    private fun onConnectFailed(keep: ProvisionUiState.Form?) {
+        // The join itself failed, so let go of any half-open request; submit will try again.
+        releaseBoard()
+        val base = keep ?: ProvisionUiState.Form(kind = kind)
+        _state.value = base.copy(
+            networks = emptyList(),
+            scanFailed = true,
+            error = "Couldn't connect to the ${kind.label}. Make sure it is powered on and in "
+                + "setup mode, then tap Rescan.",
+        )
+    }
+
     private suspend fun joinAndSend(form: ProvisionUiState.Form) {
         // Guarded for the lint flow analysis as much as for safety: the form is only ever shown
-        // on Android 10+ (exchangeTicket turns older phones away), but the automatic join below
-        // calls Q-level APIs, so the guard has to be where the call is.
+        // on Android 10+ (exchangeTicket turns older phones away), but the join below calls
+        // Q-level APIs, so the guard has to be where the call is.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             _state.value = form.copy(error = "Setting a device up from the app needs Android 10 or newer.")
             return
         }
 
-        _state.value = ProvisionUiState.Working("Connecting to the ${kind.label}…")
-
-        val cm = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
-        var callback: ConnectivityManager.NetworkCallback? = null
+        _state.value = ProvisionUiState.Working("Sending settings to the ${kind.label}…")
         try {
-            val network = withTimeout(JOIN_TIMEOUT_MS) {
-                requestBoardNetwork(cm, kind.apSsid) { callback = it }
-            }
-
-            _state.value = ProvisionUiState.Working("Sending settings to the ${kind.label}…")
+            // Reuse the access point we scanned over; if that was lost, join it now.
+            val network = ensureBoardNetwork()
             withContext(Dispatchers.IO) { postWifiSave(network, form) }
 
+            releaseBoard()
             _state.value = ProvisionUiState.Done
         } catch (timeout: TimeoutCancellationException) {
             _state.value = form.copy(
@@ -187,13 +253,32 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
             )
         } catch (io: IOException) {
             _state.value = form.copy(
-                error = "Couldn't send the settings to the ${kind.label}. Make sure you stayed on "
-                    + "its Wi-Fi network, then try again.",
+                error = "Couldn't send the settings to the ${kind.label}. Make sure you are still "
+                    + "on its Wi-Fi network, then try again.",
             )
-        } finally {
-            // Let go of the board's access point so the phone returns to its normal network.
-            callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         }
+    }
+
+    /** The board's access point, joining it if we are not already holding it. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private suspend fun ensureBoardNetwork(): Network {
+        boundNetwork?.let { return it }
+        val network = withTimeout(JOIN_TIMEOUT_MS) {
+            requestBoardNetwork(connectivity, kind.apSsid) { boundCallback = it }
+        }
+        boundNetwork = network
+        return network
+    }
+
+    /** Hand the board's access point back so the phone returns to its normal network. */
+    private fun releaseBoard() {
+        boundCallback?.let { cb -> runCatching { connectivity.unregisterNetworkCallback(cb) } }
+        boundCallback = null
+        boundNetwork = null
+    }
+
+    override fun onCleared() {
+        releaseBoard()
     }
 
     /** POST the ticket to the public exchange endpoint and read back the device token. */
@@ -262,6 +347,44 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
         keepCallback(callback)
         cm.requestNetwork(request, callback)
         cont.invokeOnCancellation { runCatching { cm.unregisterNetworkCallback(callback) } }
+    }
+
+    /**
+     * Read the board's /scan endpoint over the access-point network (it has no internet, so it
+     * must be the bound network). Returns the visible networks, strongest first.
+     */
+    @Throws(IOException::class)
+    private fun getScan(network: Network): List<WifiNetwork> {
+        val url = URL("http://192.168.4.1/scan")
+        val conn = (network.openConnection(url) as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = HTTP_CONNECT_TIMEOUT_MS
+            readTimeout = HTTP_READ_TIMEOUT_MS
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                throw IOException("Scan request answered ${conn.responseCode}.")
+            }
+            val arr = JSONArray(conn.inputStream.readBytes().toString(Charsets.UTF_8))
+            val out = ArrayList<WifiNetwork>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                val ssid = item.optString("ssid")
+                if (ssid.isBlank()) continue
+                out.add(
+                    WifiNetwork(
+                        ssid = ssid,
+                        rssi = item.optInt("rssi", -100),
+                        secure = item.optBoolean("secure", true),
+                    ),
+                )
+            }
+            out.sortByDescending { it.rssi }
+            return out
+        } finally {
+            conn.disconnect()
+        }
     }
 
     /**

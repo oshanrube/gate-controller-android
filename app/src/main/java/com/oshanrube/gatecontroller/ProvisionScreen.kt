@@ -89,10 +89,45 @@ private fun FormContent(form: ProvisionUiState.Form, viewModel: ProvisionViewMod
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(
-            text = "Enter the Wi-Fi network this ${form.kind.label} should join. It is the network "
+            text = "Pick the Wi-Fi network this ${form.kind.label} should join. It is the network "
                 + "the device uses from then on, not the one it is broadcasting now.",
             style = MaterialTheme.typography.bodyMedium,
         )
+
+        if (form.networks.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                form.networks.forEach { network ->
+                    val label = network.ssid + if (!network.secure) "  ·  open" else ""
+                    if (network.ssid == form.ssid) {
+                        Button(
+                            onClick = { viewModel.onNetworkPick(network) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(label)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { viewModel.onNetworkPick(network) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(label)
+                        }
+                    }
+                }
+            }
+            OutlinedButton(onClick = viewModel::rescan, modifier = Modifier.fillMaxWidth()) {
+                Text("Rescan")
+            }
+        } else if (form.scanFailed) {
+            Text(
+                text = "Couldn't list nearby networks. Type your network's name below, or tap "
+                    + "Rescan to try again.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            OutlinedButton(onClick = viewModel::rescan, modifier = Modifier.fillMaxWidth()) {
+                Text("Rescan")
+            }
+        }
 
         OutlinedTextField(
             value = form.ssid,
