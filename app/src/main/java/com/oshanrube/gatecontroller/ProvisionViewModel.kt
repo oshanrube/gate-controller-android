@@ -214,6 +214,10 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
             onConnectFailed(keep)
         } catch (io: IOException) {
             onConnectFailed(keep)
+        } catch (security: SecurityException) {
+            // A packaging problem rather than anything the user can retry, so it is a dead end.
+            releaseBoard()
+            _state.value = ProvisionUiState.Failed(PERMISSION_ERROR)
         }
     }
 
@@ -256,6 +260,8 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
                 error = "Couldn't send the settings to the ${kind.label}. Make sure you are still "
                     + "on its Wi-Fi network, then try again.",
             )
+        } catch (security: SecurityException) {
+            _state.value = ProvisionUiState.Failed(PERMISSION_ERROR)
         }
     }
 
@@ -442,5 +448,7 @@ class ProvisionViewModel(application: Application) : AndroidViewModel(applicatio
         const val HTTP_CONNECT_TIMEOUT_MS = 10_000
         const val HTTP_READ_TIMEOUT_MS = 15_000
         const val JOIN_TIMEOUT_MS = 60_000L
+        const val PERMISSION_ERROR = "This app is missing a permission it needs to join the "
+            + "device's Wi-Fi. Please update the app and try again."
     }
 }
