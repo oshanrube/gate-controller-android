@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The boards' setup access point (GateControllerAP / GateControllerBeaconAP) serves plain
+    HTTP at a fixed local address — it has no domain name and no TLS certificate, so the
+    provisioning screen talks to it over http://192.168.4.1. Android blocks cleartext by
+    default at this targetSdk, which made /scan and /wifisave fail silently.
+
+    Permit cleartext to that one address only. Everything else, the API included, stays
+    HTTPS-only (the platform default), so this does not weaken the rest of the app.
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.4.1</domain>
+    </domain-config>
+</network-security-config>
